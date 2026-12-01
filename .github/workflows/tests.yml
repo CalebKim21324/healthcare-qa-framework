@@ -1,0 +1,46 @@
+name: tests
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+  schedule:
+    - cron: "0 12 * * 1-5"   # weekday nightly-style run catches external API drift
+
+jobs:
+  core:
+    name: Portal API, DB, compliance, UI
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install -r requirements.txt
+      - run: python -m playwright install --with-deps chromium
+      - name: Run tests
+        run: pytest -m "not fhir" --html=reports/core.html --self-contained-html --junitxml=reports/core.xml
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: core-report
+          path: reports/
+
+  fhir:
+    name: FHIR API (external server)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install -r requirements.txt
+      - name: Run FHIR tests (retry for public-server flakiness)
+        run: pytest -m fhir --reruns 2 --reruns-delay 3 --html=reports/fhir.html --self-contained-html --junitxml=reports/fhir.xml
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: fhir-report
+          path: reports/
