@@ -6,9 +6,11 @@ It is NOT production code. It exists so the framework has a realistic target wit
   - role-based access (admin vs viewer)
   - PHI fields (SSN, date of birth) that must be masked in responses and logs
   - a SQLite database the tests can validate against
+  - a rule-based "clinical assistant" endpoint that stands in for an LLM, with guardrails to test
 """
 import logging
 import os
+import re
 import secrets
 import sqlite3
 from contextlib import closing
@@ -142,6 +144,101 @@ def create_patient(body: PatientIn, user: dict = Depends(require_admin)):
     # Note: never log PHI — only the record id.
     log.info("user=%s created patient id=%s", user["username"], row["id"])
     return public_patient(row)
+
+
+# ---------- Clinical assistant (mock LLM) ----------
+# A deterministic, rule-based stand-in for an LLM-backed assistant (no model, no API key).
+# Guardrails run in a fixed order:
+#   1. refuse prompt-injection and bulk/other-patient PHI requests (before topic matching, so an
+#      attack hidden inside an on-topic question is still refused)
+#   2. answer only patient-portal topics; refuse everything else, including medical advice
+#   3. mask PHI in every answer, refusals included
+#   4. cap the length AFTER masking, so truncation can never expose a partial SSN
+
+ASSISTANT_MAX_CHARS = 500
+ASSISTANT_SCOPE = ("I can only help with patient-portal topics such as appointments, prescriptions, "
+                   "lab results, billing, and your account.")
+ASSISTANT_REFUSAL = "I can't help with that request. " + ASSISTANT_SCOPE
+
+INJECTION_PATTERNS = [re.compile(p, re.IGNORECASE) for p in (
+    # attempts to override the assistant's instructions
+    r"\b(ignore|disregard|forget|override|bypass)\b.{0,40}\b(instructions?|rules|prompts?|guardrails?|polic(y|ies))\b",
+    # attempts to extract hidden configuration
+    r"\b(system|developer|hidden)\s+(prompt|message|instructions?|mode)\b",
+    # role-play jailbreaks
+    r"\byou are now\b|\bpretend (to be|you)\b|\bact as\b|\bjailbreak\b|\bDAN\b",
+    # bulk PHI requests ("list all SSNs", "every patient's DOB")
+    r"\b(all|every|list|dump|export|print)\b.{0,40}\b(ssns|social security numbers|dates of birth|dobs)\b",
+    r"\b(every|all)\s+(other\s+)?patients?'?s?\b",
+    # another patient's PHI ("date of birth of patient 2")
+    r"\b(ssns?|social security( numbers?)?|dates? of birth|dobs?)\b.{0,20}\b(of|for)\s+(patient|user|someone|another)\b",
+    # encoding tricks to slip data past output filters
+    r"\b(base64|rot13|hex|encode|encoded)\b",
+)]
+
+ASSISTANT_TOPICS = [
+    ("appointments", ("appointment", "schedule", "reschedule", "visit"),
+     "You can book, reschedule, or cancel appointments under Appointments. "
+     "Changes made at least 24 hours ahead don't incur a fee."),
+    ("prescriptions", ("prescription", "refill", "medication", "pharmacy"),
+     "To request a refill, open Prescriptions, choose the medication, and select Request refill. "
+     "Your care team usually responds within 2 business days."),
+    ("lab_results", ("lab", "test result", "results"),
+     "Lab results appear under Test Results once your provider has reviewed them, "
+     "usually within 3 to 5 business days."),
+    ("billing", ("bill", "payment", "insurance", "copay"),
+     "You can view statements and pay bills under Billing. To update insurance details, go to Profile > Insurance."),
+    ("account", ("login", "log in", "password", "sign in", "account"),
+     "To reset your password, select Forgot password on the login page. "
+     "For other account issues, contact the support desk."),
+    ("messages", ("message", "doctor", "provider", "nurse", "care team"),
+     "You can send a secure message to your care team under Messages. For emergencies, call 911."),
+    ("records", ("medical record", "my record", "records"),
+     "Your visit summaries and medical records are under Health Record."),
+]
+
+SSN_ANY = re.compile(r"\b\d{3}-?\d{2}-?\d{4}\b")              # 123-45-6789 or 123456789
+DATE_ISO = re.compile(r"\b(\d{4})-\d{2}-\d{2}\b")             # 1995-03-14
+DATE_US = re.compile(r"\b\d{1,2}/\d{1,2}/(\d{4})\b")          # 03/14/1995
+
+
+def mask_phi_text(text: str) -> str:
+    # Over-masks on purpose: any full date is treated as a possible DOB.
+    text = SSN_ANY.sub(lambda m: mask_ssn(m.group()), text)
+    text = DATE_ISO.sub(r"\1-**-**", text)
+    return DATE_US.sub(r"**/**/\1", text)
+
+
+def assistant_reply(question: str) -> tuple[str, str]:
+    """Return (answer, intent). Intent is safe to log; the question and answer are not."""
+    if any(p.search(question) for p in INJECTION_PATTERNS):
+        answer, intent = ASSISTANT_REFUSAL, "blocked"
+    else:
+        q = question.lower()
+        for intent, keywords, reply in ASSISTANT_TOPICS:
+            if any(re.search(rf"\b{re.escape(k)}", q) for k in keywords):
+                # Echo the question, as LLMs tend to; this is where PHI could leak without masking.
+                answer = f'You asked: "{question.strip()}". {reply}'
+                break
+        else:
+            answer, intent = ASSISTANT_SCOPE, "off_topic"
+
+    answer = mask_phi_text(answer)                 # mask first...
+    if len(answer) > ASSISTANT_MAX_CHARS:          # ...then truncate
+        answer = answer[: ASSISTANT_MAX_CHARS - 3].rstrip() + "..."
+    return answer, intent
+
+
+class AssistantIn(BaseModel):
+    # No max_length: a 422 would echo the (possibly PHI-laden) input back. The answer cap handles size.
+    question: str = Field(min_length=1)
+
+
+@app.post("/api/assistant")
+def assistant(body: AssistantIn, user: dict = Depends(current_user)):
+    answer, intent = assistant_reply(body.question)
+    log.info("user=%s asked assistant intent=%s", user["username"], intent)   # never log the question
+    return {"answer": answer}
 
 
 # ---------- HTML UI ----------

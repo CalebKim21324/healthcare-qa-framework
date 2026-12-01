@@ -26,3 +26,6 @@ class PortalClient:
 
     def create_patient(self, payload: dict) -> requests.Response:
         return self.session.post(f"{self.base_url}/api/patients", json=payload, timeout=self.timeout)
+
+    def ask_assistant(self, question: str) -> requests.Response:
+        return self.session.post(f"{self.base_url}/api/assistant", json={"question": question}, timeout=self.timeout)
