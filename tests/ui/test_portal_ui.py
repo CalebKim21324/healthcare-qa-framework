@@ -3,33 +3,10 @@ import pytest
 from playwright.sync_api import Page, expect
 
 from framework.config import settings
+from framework.pages.portal import LoginPage, PatientsPage
 from framework.utils.phi import find_unmasked_ssns
 
 pytestmark = pytest.mark.ui
-
-
-class LoginPage:
-    def __init__(self, page: Page):
-        self.page = page
-
-    def open(self):
-        self.page.goto("/")
-        return self
-
-    def login(self, username: str, password: str):
-        self.page.fill("#username", username)
-        self.page.fill("#password", password)
-        self.page.click("#login-btn")
-
-
-class PatientsPage:
-    def __init__(self, page: Page):
-        self.page = page
-        self.rows = page.get_by_test_id("patient-row")
-
-    def search(self, last_name: str):
-        self.page.fill("#search", last_name)
-        self.page.click("#search-btn")
 
 
 def test_successful_login_shows_patient_list(page: Page):
@@ -47,6 +24,16 @@ def test_invalid_login_shows_error(page: Page):
 
 def test_unauthenticated_user_is_redirected_to_login(page: Page):
     page.goto("/patients")
+    expect(page.locator("#login-btn")).to_be_visible()
+
+
+def test_logged_out_user_is_redirected_to_login(page: Page):
+    LoginPage(page).open().login(settings.viewer_user, settings.viewer_password)
+    PatientsPage(page).logout()
+    expect(page.locator("#login-btn")).to_be_visible()
+
+    page.goto("/patients")
+    expect(page).to_have_url(f"{settings.portal_url}/")
     expect(page.locator("#login-btn")).to_be_visible()
 
 

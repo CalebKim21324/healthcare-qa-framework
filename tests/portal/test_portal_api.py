@@ -24,7 +24,23 @@ def test_login_with_wrong_password_returns_401(anon_client):
     assert anon_client.login(settings.admin_user, "wrong-password").status_code == 401
 
 
+def test_login_with_empty_password_fails(anon_client):
+    resp = anon_client.login(settings.admin_user, "")
+    assert resp.status_code in (401, 422)   # rejected as bad credentials or as invalid input
+    assert "access_token" not in resp.text
+
+
 def test_patients_require_authentication(anon_client):
+    assert anon_client.list_patients().status_code == 401
+
+
+@pytest.mark.parametrize("auth_header", [
+    "Bearer forged-token-that-was-never-issued",   # well-formed but unknown token
+    "Token forged-token-that-was-never-issued",    # wrong auth scheme
+    "Bearer ",                                     # scheme with an empty token
+])
+def test_invalid_bearer_token_returns_401(anon_client, auth_header):
+    anon_client.session.headers["Authorization"] = auth_header
     assert anon_client.list_patients().status_code == 401
 
 

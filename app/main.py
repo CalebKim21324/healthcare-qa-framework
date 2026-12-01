@@ -174,6 +174,17 @@ def login(username: str = Form(...), password: str = Form(...)):
     return resp
 
 
+@app.get("/logout")
+def logout(request: Request):
+    # Invalidate the token server-side too, so a copied cookie stops working after logout.
+    token = request.cookies.get("session")
+    if token:
+        SESSIONS.pop(token, None)
+    resp = RedirectResponse("/", status_code=303)
+    resp.delete_cookie("session", httponly=True, samesite="strict")
+    return resp
+
+
 @app.get("/patients", response_class=HTMLResponse)
 def patients_page(request: Request, q: str = ""):
     token = request.cookies.get("session")
@@ -190,7 +201,8 @@ def patients_page(request: Request, q: str = ""):
         for p in map(public_patient, rows)
     )
     return PAGE.format(body=f"""
-      <h1>Patients</h1><p id="welcome">Signed in as {user["username"]} ({user["role"]})</p>
+      <h1>Patients</h1><p id="welcome">Signed in as {user["username"]} ({user["role"]})
+      · <a id="logout" href="/logout">Log out</a></p>
       <form method="get"><input id="search" name="q" value="{q}" placeholder="Search last name">
       <button id="search-btn">Search</button></form>
       <table border="1" cellpadding="6"><thead><tr><th>ID</th><th>Name</th><th>SSN</th><th>DOB</th><th>Condition</th></tr></thead>
